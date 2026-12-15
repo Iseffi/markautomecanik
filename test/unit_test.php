@@ -122,6 +122,43 @@ $p = $push->buildCompanyPayload($s);
 check('company payload name', $p['companyname'], 'ACME');
 check('company payload unsafe email dropped', isset($p['companyemail']), false);
 check('company payload website scheme', $p['companywebsite'], 'https://www.acme.example');
+// Extrafields sent to Webmecanik
+check('alias valid', MarkAutoMecanikPush::isValidAlias('my_field2'), true);
+check('alias upper case', MarkAutoMecanikPush::isValidAlias('MyField'), false);
+check('alias injection', MarkAutoMecanikPush::isValidAlias('a b'), false);
+check('alias reserved email', MarkAutoMecanikPush::isValidAlias('email'), false);
+check('alias reserved companyname', MarkAutoMecanikPush::isValidAlias('companyname'), false);
+check('mapping parse', MarkAutoMecanikPush::parseExtrafieldMapping('{"sector":"industry","bad key":"x","b":"email","c":"industry","d":"Up"}'), array('sector' => 'industry'));
+check('mapping parse invalid json', MarkAutoMecanikPush::parseExtrafieldMapping('nope'), array());
+check('format boolean on', MarkAutoMecanikPush::formatExtrafieldScalar('boolean', '1'), '1');
+check('format boolean empty', MarkAutoMecanikPush::formatExtrafieldScalar('boolean', null), '0');
+check('format varchar empty', MarkAutoMecanikPush::formatExtrafieldScalar('varchar', ''), null);
+check('format varchar clean', MarkAutoMecanikPush::formatExtrafieldScalar('varchar', "<b>x</b>\ny"), 'x y');
+check('format int', MarkAutoMecanikPush::formatExtrafieldScalar('int', '042'), '42');
+check('format price', MarkAutoMecanikPush::formatExtrafieldScalar('price', '12.50000000'), '12.5');
+check('format pricecy', MarkAutoMecanikPush::formatExtrafieldScalar('pricecy', '9.9:EUR'), '9.9');
+check('format not numeric', MarkAutoMecanikPush::formatExtrafieldScalar('double', 'abc'), null);
+check('format checkbox', MarkAutoMecanikPush::formatExtrafieldScalar('checkbox', 'a,,b'), array('a', 'b'));
+check('format text multiline', MarkAutoMecanikPush::formatExtrafieldScalar('text', "l1\n<script>x</script>l2"), "l1\nxl2");
+check('format html', MarkAutoMecanikPush::formatExtrafieldScalar('html', '<p>A &amp; B</p><p>&lt;i&gt;C</p>'), "A & B\nC");
+check('format datetime utc', MarkAutoMecanikPush::formatExtrafieldScalar('datetime', 1767268800), '2026-01-01 12:00:00');
+check('format date', MarkAutoMecanikPush::formatExtrafieldScalar('date', dol_mktime(0, 0, 0, 3, 15, 2026, 'tzserver')), '2026-03-15');
+class MamTestExtrafields { public $attributes = array('socpeople' => array(
+	'label' => array('sector' => 'Sector', 'optin' => 'Opt-in', 'pwd' => 'Pwd', 'mautic_contact_id' => 'Id', 'origin' => 'Origin', 'calc' => 'Calc', 'empty' => 'Empty'),
+	'type' => array('sector' => 'select', 'optin' => 'boolean', 'pwd' => 'password', 'mautic_contact_id' => 'int', 'origin' => 'sellist', 'calc' => 'varchar', 'empty' => 'varchar'),
+	'computed' => array('calc' => '1+1'),
+)); public function showOutputField($key, $value, $more = '', $element = '') { return '<span class="x">Label &amp; '.$value.'</span>'; } }
+class MamTestPush extends MarkAutoMecanikPush { public function __construct() { $this->extrafields = new MamTestExtrafields(); } }
+$tp = new MamTestPush();
+check('syncable extrafields', array_keys($tp->getSyncableExtrafields(MarkAutoMecanikPush::TYPE_CONTACT)), array('sector', 'optin', 'origin', 'empty'));
+$errs = array();
+check('validate mapping', $tp->validateExtrafieldMapping(MarkAutoMecanikPush::TYPE_CONTACT, array('sector' => ' Industry ', 'optin' => 'industry', 'pwd' => 'p', 'origin' => 'email', 'empty' => ''), $errs), array('sector' => 'industry'));
+check('validate mapping errors', array_map(function ($e) { return $e[0]; }, $errs), array('PushExtrafieldDuplicateAlias', 'PushExtrafieldInvalidAlias'));
+$conf->global->MARKAUTOMECANIK_PUSH_EXTRAFIELDS_CONTACT = '{"sector":"industry","optin":"newsletter","origin":"lead_origin","empty":"other","pwd":"secret"}';
+$o = new stdClass(); $o->array_options = array('options_sector' => 'IT', 'options_optin' => null, 'options_origin' => '3', 'options_empty' => '', 'options_pwd' => 'x');
+check('extrafields payload', $tp->buildExtrafieldsPayload($o, MarkAutoMecanikPush::TYPE_CONTACT), array('industry' => 'IT', 'newsletter' => '0', 'lead_origin' => 'Label & 3'));
+check('extrafields payload other type', $tp->buildExtrafieldsPayload($o, MarkAutoMecanikPush::TYPE_THIRDPARTY), array());
+$conf->global->MARKAUTOMECANIK_PUSH_EXTRAFIELDS_CONTACT = '';
 // webhook signature as computed by Mautic
 $raw = '{"mautic.lead_post_save_update":[{"contact":{"id":12}}]}';
 $sig = base64_encode(hash_hmac('sha256', $raw, 'secret', true));

@@ -81,11 +81,19 @@ Activez ensuite **Webmecanik marketing automation** dans *Accueil > Configuratio
    cliquez sur **Mettre en file les contacts absents de Webmecanik** pour le chargement initial. Une valeur
    vide dans Dolibarr n'efface jamais une donnée Webmecanik. L'utilisateur API doit avoir les droits
    *Contacts* et *Sociétés* en lecture, création et modification.
-   **Depuis DoliMautic** : désactivez DoliMautic (les deux modules ne peuvent pas être actifs ensemble),
+   **Champs complémentaires** : dans le même onglet, associez chaque champ complémentaire des contacts
+   et des tiers à un champ Webmecanik (liste chargée depuis l'API, droit *Champs* en lecture requis ;
+   sinon saisissez l'alias). Ils sont envoyés avec les champs standard à chaque synchronisation. Formats :
+   dates `AAAA-MM-JJ`, dates et heures `AAAA-MM-JJ HH:MM:SS` (UTC), cases à cocher `1`/`0` (toujours
+   envoyées), listes sous la forme des clés des options (créez les mêmes valeurs dans le champ liste
+   Webmecanik), listes issues d'une table et liens vers un objet sous la forme de leur libellé, textes
+   multi-lignes sans HTML. L'email et le nom de la société ne peuvent pas être écrasés par un champ
+   complémentaire. Après un changement, cliquez sur **Renvoyer les fiches synchronisées**.   **Depuis DoliMautic** : désactivez DoliMautic (les deux modules ne peuvent pas être actifs ensemble),
    puis activez ce module : la connexion, le périmètre et les exclusions sont repris une fois, et les
    identifiants Webmecanik déjà enregistrés par DoliMautic (extrafields `mautic_contact_id` et
    `mautic_tier_id`) sont réutilisés, sans doublon. Le client OAuth2 doit autoriser le mode *client
-   credentials*. Les segments, tags, tags commerciaux et le mapping de champs de DoliMautic ne sont pas repris.
+   credentials*. Ses correspondances de champs complémentaires sont reprises ; les segments, tags, tags
+   commerciaux et correspondances de champs standard ne le sont pas.
 6. **Droits** : lecture de ses leads / de tous les leads, qualification, suppression et anonymisation,
    lancement manuel de la synchronisation.
 

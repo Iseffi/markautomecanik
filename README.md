@@ -161,11 +161,20 @@ third party is created or updated as a Webmecanik company and linked to the cont
 values are never sent, so data collected by Webmecanik forms are not erased. The API user needs the
 *Contacts* and *Companies* view / create / edit permissions (and *delete* for the deletion option).
 
+**Extra fields**: in the same tab, map each contact or third party extra field to a Webmecanik field
+(the list of the Webmecanik fields is loaded from the API, the *Fields* view permission is needed;
+otherwise type the alias). The mapped fields are sent with the standard fields at each
+synchronisation. Formats: dates `YYYY-MM-DD`, dates and times `YYYY-MM-DD HH:MM:SS` (UTC), checkboxes
+`1`/`0` (always sent), lists as the keys of their options (create the same values in the Webmecanik
+list field), lists linked to a table and links to an object as their label, multi-line texts without
+HTML. Email and company name cannot be overwritten by an extra field. After a change of the mapping,
+click **Send again the synchronised records** to update the records already in Webmecanik.
 **Coming from DoliMautic**: disable DoliMautic first (both modules cannot be enabled together), then
 enable this module. Its connection settings, scope and exclusions are imported once, and the
 Webmecanik ids already stored by DoliMautic (`mautic_contact_id`, `mautic_tier_id` extrafields) are
 reused, so no duplicate is created. The OAuth2 client of DoliMautic must allow the *client
-credentials* grant. Segments, tags, commercial tags and field mapping of DoliMautic are not taken over.
+credentials* grant. Its extra field mappings are imported too; segments, tags, commercial tags and
+mappings of standard fields are not taken over.
 
 ### 5. Optional: real-time webhook
 

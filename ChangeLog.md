@@ -4,6 +4,28 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.3.0] - 2026-12-15
+
+### Added
+- Extra fields sent to Webmecanik: in the *Dolibarr → Webmecanik* setup tab, each extra field of
+  contacts and third parties can be mapped to a Webmecanik contact or company field (list loaded from
+  the Webmecanik API, or alias typed by hand). The mapped fields are sent at each synchronisation of
+  contacts and third parties, with the same rule as the standard fields (empty values not sent, except
+  checkboxes sent as 0). Dates, numbers, lists and links are converted (see the README).
+- Button *Send again the synchronised records*, to resend the contacts and third parties already
+  linked to Webmecanik after a change of the mapping.
+- DoliMautic migration: its active extra field mappings are imported once.
+
+### Security
+- Webmecanik aliases are checked (lower case letters, digits, `_`); the fields identifying the
+  records (email, company name) and the fields managed by Webmecanik cannot be filled by an extra
+  field. Password and computed extra fields cannot be sent.
+
+### Upgrade notes
+- No new table. The DoliMautic extra field mappings are imported when the module is enabled: disable
+  and re-enable it to import them (the Webmecanik credentials and webhook secret must then be entered
+  again).
+
 ## [1.2.0] - 2026-11-14
 
 ### Added
