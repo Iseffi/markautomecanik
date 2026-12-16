@@ -53,7 +53,7 @@ class modMarkAutoMecanik extends DolibarrModules
 		$this->descriptionlong = 'Imports qualified contacts (points threshold, optional segment) from Webmecanik Automation as marketing leads, with qualification workflow, sales assignment, reminders and GDPR retention. Sends Dolibarr contacts and their third parties to Webmecanik (replaces the DoliMautic module, whose links are kept).';
 		$this->editor_name = 'Iseffi';
 		$this->editor_url = 'https://github.com/iseffi/markautomecanik';
-		$this->version = '1.2.0';
+		$this->version = '1.3.0';
 		$this->url_last_version = '';
 		$this->const_name = 'MAIN_MODULE_'.strtoupper($this->name);
 		$this->picto = 'fa-bullhorn';
@@ -318,6 +318,7 @@ class modMarkAutoMecanik extends DolibarrModules
 			return -1;
 		}
 		$this->importDoliMauticSettings();
+		$this->importDoliMauticMapping();
 
 		$sql = array(
 			// 1.1.0: leads imported from Webmecanik have no author (visibility through "created by me")
@@ -369,6 +370,20 @@ class modMarkAutoMecanik extends DolibarrModules
 			}
 		}
 		return 1;
+	}
+
+	/**
+	 * Reuse the extrafields mapping of DoliMautic (once, see MarkAutoMecanikPush::importDoliMauticMapping())
+	 *
+	 * @return void
+	 */
+	protected function importDoliMauticMapping()
+	{
+		require_once dirname(dirname(__DIR__)).'/class/markautomecanikpush.class.php';
+		$push = new MarkAutoMecanikPush($this->db);
+		if ($push->importDoliMauticMapping() < 0) {
+			dol_syslog(__METHOD__.' '.$push->error, LOG_WARNING);
+		}
 	}
 
 	/**

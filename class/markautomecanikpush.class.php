@@ -77,6 +77,43 @@ class MarkAutoMecanikPush
 		self::TYPE_THIRDPARTY => array('societe_extrafields', 'mautic_tier_id'),
 	);
 
+	/** @var array Constant storing the extrafields mapping (JSON dolibarr key => Webmecanik alias), per type */
+	const EXTRAFIELD_CONSTS = array(
+		self::TYPE_CONTACT => 'MARKAUTOMECANIK_PUSH_EXTRAFIELDS_CONTACT',
+		self::TYPE_THIRDPARTY => 'MARKAUTOMECANIK_PUSH_EXTRAFIELDS_THIRDPARTY',
+	);
+
+	/** @var array Dolibarr extrafields element type, per type */
+	const EXTRAFIELD_ELEMENTS = array(
+		self::TYPE_CONTACT => 'socpeople',
+		self::TYPE_THIRDPARTY => 'societe',
+	);
+
+	/** @var array Webmecanik objects of the fields API, per type */
+	const WM_FIELD_OBJECTS = array(
+		self::TYPE_CONTACT => 'contact',
+		self::TYPE_THIRDPARTY => 'company',
+	);
+
+	/** @var string[] Extrafield types that can be sent */
+	const EXTRAFIELD_TYPES = array(
+		'varchar', 'text', 'html', 'mail', 'phone', 'url', 'ip', 'int', 'double', 'price', 'pricecy',
+		'date', 'datetime', 'boolean', 'select', 'radio', 'checkbox', 'sellist', 'chkbxlst', 'link',
+	);
+
+	/**
+	 * @var string[] Webmecanik aliases that an extrafield cannot fill: identification of the record
+	 * (email, company name), links and fields managed by Webmecanik itself
+	 */
+	const RESERVED_ALIASES = array(
+		'id', 'email', 'companyname', 'company', 'companies', 'owner', 'points', 'stage', 'tags',
+		'ipaddress', 'lastactive', 'dateadded', 'datemodified', 'dateidentified', 'donotcontact',
+		'frequencyrules', 'overwritewithblank', 'mautic_contact_id', 'mautic_tier_id',
+	);
+
+	/** Maximum length of a multi-line text extrafield sent to Webmecanik */
+	const MAX_TEXT_LENGTH = 65000;
+
 	/** @var array Dolibarr civility code => Webmecanik title */
 	const TITLES = array('MR' => 'Mr', 'MME' => 'Mrs', 'MLE' => 'Miss', 'DR' => 'Dr');
 
@@ -104,6 +141,9 @@ class MarkAutoMecanikPush
 	/** @var int[]|null Categories in scope (with their descendants), null = all contacts */
 	protected $scopeCategories = false;
 
+	/** @var ExtraFields|null Extrafields definitions, loaded once */
+	protected $extrafields = null;
+
 	/**
 	 * Constructor
 	 *
@@ -120,7 +160,7 @@ class MarkAutoMecanikPush
 	 *
 	 * @return MarkAutoMecanikWebmecanikClient
 	 */
-	protected function getClient()
+	public function getClient()
 	{
 		return $this->sync->getClient();
 	}
@@ -206,6 +246,46 @@ class MarkAutoMecanikPush
 			return -1;
 		}
 		return (int) $this->db->affected_rows($resql);
+	}
+
+	/**
+	 * Queue again all the contacts and third parties already linked to Webmecanik (for example after
+	 * a change of the extrafields mapping)
+	 *
+	 * @return int <0 if KO, number of objects queued
+	 */
+	public function enqueueLinked()
+	{
+		global $conf;
+
+		if (!$this->checkSchema()) {
+			return -1;
+		}
+		$now = $this->db->idate(dol_now());
+		$total = 0;
+		$sources = array(
+			self::TYPE_CONTACT => array('socpeople', 'contact', " AND p.email IS NOT NULL AND p.email <> ''".$this->getSqlScopeRestriction('p')),
+			self::TYPE_THIRDPARTY => array('societe', 'societe', ''),
+		);
+		foreach ($sources as $type => $source) {
+			list($table, $entityElement, $where) = $source;
+			list($efTable, $column) = self::LINK_COLUMNS[$type];
+			$sql = 'INSERT INTO '.MAIN_DB_PREFIX.'markautomecanik_pushqueue (entity, element_type, fk_object, action, status, attempts, date_creation, date_next_try)';
+			$sql .= ' SELECT '.((int) $conf->entity).", '".$type."', p.rowid, '".self::ACTION_UPSERT."', ".self::STATUS_PENDING.", 0, '".$now."', '".$now."'";
+			$sql .= ' FROM '.MAIN_DB_PREFIX.$table.' as p';
+			$sql .= ' INNER JOIN '.MAIN_DB_PREFIX.$efTable.' as ef ON ef.fk_object = p.rowid';
+			$sql .= ' WHERE p.entity IN ('.getEntity($entityElement).') AND ef.'.$column.' > 0'.$where;
+			$sql .= ' AND NOT EXISTS (SELECT 1 FROM '.MAIN_DB_PREFIX.'markautomecanik_pushqueue as q';
+			$sql .= ' WHERE q.entity = '.((int) $conf->entity)." AND q.element_type = '".$type."' AND q.fk_object = p.rowid AND q.status = ".self::STATUS_PENDING.')';
+			$resql = $this->db->query($sql);
+			if (!$resql) {
+				$this->error = $this->db->lasterror();
+				dol_syslog(__METHOD__.' '.$this->error, LOG_ERR);
+				return -1;
+			}
+			$total += (int) $this->db->affected_rows($resql);
+		}
+		return $total;
 	}
 
 	/**
@@ -580,6 +660,338 @@ class MarkAutoMecanikPush
 		return ($obj ? (string) $obj->label : '');
 	}
 
+	// -------------------------------------------------------------------------------------------
+	// Extra fields
+	// -------------------------------------------------------------------------------------------
+
+	/**
+	 * Check a Webmecanik field alias (lower case letters, digits, underscore) that an extrafield may fill
+	 *
+	 * @param string $alias Alias
+	 * @return bool
+	 */
+	public static function isValidAlias($alias)
+	{
+		$alias = (string) $alias;
+		return (bool) preg_match('/^[a-z][a-z0-9_]{0,63}$/', $alias) && !in_array($alias, self::RESERVED_ALIASES, true);
+	}
+
+	/**
+	 * Decode a stored extrafields mapping, ignoring the invalid entries
+	 *
+	 * @param string $json JSON object dolibarr key => Webmecanik alias
+	 * @return array Dolibarr key => Webmecanik alias
+	 */
+	public static function parseExtrafieldMapping($json)
+	{
+		$data = json_decode((string) $json, true);
+		$out = array();
+		$used = array();
+		if (!is_array($data)) {
+			return $out;
+		}
+		foreach ($data as $key => $alias) {
+			if (!is_string($key) || !is_string($alias) || !preg_match('/^[a-zA-Z0-9_]{1,64}$/', $key)
+				|| !self::isValidAlias($alias) || isset($used[$alias])) {
+				continue;
+			}
+			$out[$key] = $alias;
+			$used[$alias] = true;
+		}
+		return $out;
+	}
+
+	/**
+	 * Extrafields mapping configured for a type
+	 *
+	 * @param string $type TYPE_CONTACT or TYPE_THIRDPARTY
+	 * @return array Dolibarr key => Webmecanik alias
+	 */
+	public static function getExtrafieldMapping($type)
+	{
+		return self::parseExtrafieldMapping(getDolGlobalString(self::EXTRAFIELD_CONSTS[$type]));
+	}
+
+	/**
+	 * Extrafields definitions of contacts and third parties
+	 *
+	 * @return ExtraFields
+	 */
+	protected function getExtrafields()
+	{
+		if ($this->extrafields === null) {
+			require_once DOL_DOCUMENT_ROOT.'/core/class/extrafields.class.php';
+			$this->extrafields = new ExtraFields($this->db);
+			foreach (self::EXTRAFIELD_ELEMENTS as $element) {
+				$this->extrafields->fetch_name_optionals_label($element);
+			}
+		}
+		return $this->extrafields;
+	}
+
+	/**
+	 * Extrafields that can be sent to Webmecanik (supported types, not computed, not the link ids)
+	 *
+	 * @param string $type TYPE_CONTACT or TYPE_THIRDPARTY
+	 * @return array key => array('label' => string, 'type' => string)
+	 */
+	public function getSyncableExtrafields($type)
+	{
+		$element = self::EXTRAFIELD_ELEMENTS[$type];
+		$attributes = $this->getExtrafields()->attributes;
+		$out = array();
+		if (empty($attributes[$element]['label']) || !is_array($attributes[$element]['label'])) {
+			return $out;
+		}
+		$linkColumns = array(self::LINK_COLUMNS[self::TYPE_CONTACT][1], self::LINK_COLUMNS[self::TYPE_THIRDPARTY][1]);
+		foreach ($attributes[$element]['label'] as $key => $label) {
+			$fieldType = isset($attributes[$element]['type'][$key]) ? (string) $attributes[$element]['type'][$key] : '';
+			if (in_array($key, $linkColumns, true) || !in_array($fieldType, self::EXTRAFIELD_TYPES, true)
+				|| !empty($attributes[$element]['computed'][$key])) {
+				continue;
+			}
+			$out[$key] = array('label' => (string) $label, 'type' => $fieldType);
+		}
+		return $out;
+	}
+
+	/**
+	 * Check a mapping posted by the setup page
+	 *
+	 * @param string $type   TYPE_CONTACT or TYPE_THIRDPARTY
+	 * @param array  $posted Dolibarr key => Webmecanik alias (empty = not sent)
+	 * @param array  $errors Error messages (translation key, field label, alias)
+	 * @return array Valid mapping, Dolibarr key => Webmecanik alias
+	 */
+	public function validateExtrafieldMapping($type, $posted, &$errors)
+	{
+		$syncable = $this->getSyncableExtrafields($type);
+		$mapping = array();
+		$used = array();
+		foreach ((array) $posted as $key => $alias) {
+			$alias = strtolower(trim((string) $alias));
+			if ($alias === '' || !is_string($key) || !isset($syncable[$key])) {
+				continue;
+			}
+			if (!self::isValidAlias($alias)) {
+				$errors[] = array('PushExtrafieldInvalidAlias', $syncable[$key]['label'], $alias);
+				continue;
+			}
+			if (isset($used[$alias])) {
+				$errors[] = array('PushExtrafieldDuplicateAlias', $syncable[$key]['label'], $alias);
+				continue;
+			}
+			$mapping[$key] = $alias;
+			$used[$alias] = true;
+		}
+		return $mapping;
+	}
+
+	/**
+	 * Convert the value of an extrafield to a Webmecanik value, for the types that need no
+	 * database access
+	 *
+	 * @param string $fieldType Extrafield type
+	 * @param mixed  $value     Value, as loaded by fetch_optionals()
+	 * @return string|string[]|null Value to send, null to send nothing
+	 */
+	public static function formatExtrafieldScalar($fieldType, $value)
+	{
+		if ($fieldType === 'boolean') {
+			// A mapped boolean is always sent: unticking it in Dolibarr must untick it in Webmecanik
+			return (empty($value) ? '0' : '1');
+		}
+		if ($value === null || $value === '' || is_object($value)) {
+			return null;
+		}
+		switch ($fieldType) {
+			case 'date':
+				return (is_numeric($value) ? dol_print_date((int) $value, '%Y-%m-%d', 'tzserver') : null);
+			case 'datetime':
+				// Dates and times are sent in UTC
+				return (is_numeric($value) ? dol_print_date((int) $value, '%Y-%m-%d %H:%M:%S', 'gmt') : null);
+			case 'int':
+			case 'double':
+			case 'price':
+			case 'pricecy':
+				$number = is_string($value) ? explode(':', $value)[0] : $value;
+				return (is_numeric($number) ? (string) ($number + 0) : null);
+			case 'checkbox':
+				// Keys of the ticked options, for a Webmecanik multi-select field with the same values
+				$keys = array();
+				foreach (explode(',', (string) $value) as $item) {
+					$item = MarkAutoMecanikLead::cleanText($item, 255);
+					if ($item !== '') {
+						$keys[] = $item;
+					}
+				}
+				return (count($keys) ? $keys : null);
+			case 'text':
+				$value = MarkAutoMecanikLead::cleanText(strip_tags((string) $value), self::MAX_TEXT_LENGTH, true);
+				break;
+			case 'html':
+				$text = preg_replace('#<br\s*/?>|</p>|</div>|</li>#i', "\n", (string) $value);
+				$text = strip_tags(dol_html_entity_decode(strip_tags($text), ENT_QUOTES | ENT_HTML5));
+				$value = MarkAutoMecanikLead::cleanText($text, self::MAX_TEXT_LENGTH, true);
+				break;
+			default:
+				// varchar, mail, phone, url, ip, select and radio (key of the option)
+				$value = MarkAutoMecanikLead::cleanText($value, 255);
+		}
+		return ($value === '' ? null : $value);
+	}
+
+	/**
+	 * Label of a value of an extrafield pointing to other records (sellist, chkbxlst, link)
+	 *
+	 * @param string $element Extrafields element type
+	 * @param string $key     Extrafield key
+	 * @param mixed  $value   Value
+	 * @return string|null
+	 */
+	protected function getExtrafieldLabel($element, $key, $value)
+	{
+		if ($value === null || $value === '' || is_object($value) || is_array($value)) {
+			return null;
+		}
+		$labels = array();
+		foreach (explode(',', (string) $value) as $item) {
+			if (trim($item) === '') {
+				continue;
+			}
+			$html = (string) $this->getExtrafields()->showOutputField($key, trim($item), '', $element);
+			$label = MarkAutoMecanikLead::cleanText(dol_html_entity_decode(strip_tags($html), ENT_QUOTES | ENT_HTML5), 255);
+			if ($label !== '') {
+				$labels[] = $label;
+			}
+		}
+		$out = MarkAutoMecanikLead::cleanText(implode(', ', $labels), 255);
+		return ($out === '' ? null : $out);
+	}
+
+	/**
+	 * Webmecanik values of the mapped extrafields of a contact or a third party. Empty values are
+	 * not sent (except booleans), like the standard fields.
+	 *
+	 * @param CommonObject $object Contact or third party, loaded with its extrafields
+	 * @param string       $type   TYPE_CONTACT or TYPE_THIRDPARTY
+	 * @return array Webmecanik alias => value
+	 */
+	public function buildExtrafieldsPayload($object, $type)
+	{
+		$mapping = self::getExtrafieldMapping($type);
+		if (empty($mapping)) {
+			return array();
+		}
+		$element = self::EXTRAFIELD_ELEMENTS[$type];
+		$syncable = $this->getSyncableExtrafields($type);
+		$options = (isset($object->array_options) && is_array($object->array_options)) ? $object->array_options : array();
+		$out = array();
+		foreach ($mapping as $key => $alias) {
+			if (!isset($syncable[$key])) {
+				continue;	// Extrafield deleted, or its type changed to an unsupported one
+			}
+			$fieldType = $syncable[$key]['type'];
+			$value = array_key_exists('options_'.$key, $options) ? $options['options_'.$key] : null;
+			if (in_array($fieldType, array('sellist', 'chkbxlst', 'link'), true)) {
+				$value = $this->getExtrafieldLabel($element, $key, $value);
+			} else {
+				$value = self::formatExtrafieldScalar($fieldType, $value);
+			}
+			if ($value !== null) {
+				$out[$alias] = $value;
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * Fields defined in Webmecanik for contacts or companies (to choose the mapping)
+	 *
+	 * @param string $type TYPE_CONTACT or TYPE_THIRDPARTY
+	 * @return array|null alias => array('label' => string, 'type' => string), null if KO
+	 */
+	public function getWebmecanikFields($type)
+	{
+		$client = $this->getClient();
+		if (!$client->isConfigured()) {
+			$this->error = $client->error;
+			return null;
+		}
+		$res = $client->request('GET', '/api/fields/'.self::WM_FIELD_OBJECTS[$type], array('limit' => 500, 'minimal' => 'true'));
+		if ($res === null || !isset($res['fields']) || !is_array($res['fields'])) {
+			$this->error = ($client->error !== '' ? $client->error : 'Unexpected answer of Webmecanik');
+			return null;
+		}
+		$out = array();
+		foreach ($res['fields'] as $field) {
+			if (!is_array($field) || empty($field['alias']) || !self::isValidAlias((string) $field['alias'])) {
+				continue;
+			}
+			$out[(string) $field['alias']] = array(
+				'label' => MarkAutoMecanikLead::cleanText(isset($field['label']) ? $field['label'] : $field['alias'], 255),
+				'type' => MarkAutoMecanikLead::cleanText(isset($field['type']) ? $field['type'] : '', 32),
+			);
+		}
+		uasort($out, function ($a, $b) {
+			return strcasecmp($a['label'], $b['label']);
+		});
+		return $out;
+	}
+
+	/**
+	 * Reuse the extrafields mapping of the DoliMautic module (once). Mappings of standard fields
+	 * are not taken: the module already sends the standard fields.
+	 *
+	 * @return int Number of mappings imported, <0 if KO
+	 */
+	public function importDoliMauticMapping()
+	{
+		global $conf;
+
+		if (getDolGlobalInt('MARKAUTOMECANIK_DOLIMAUTIC_MAPPING_IMPORTED')) {
+			return 0;
+		}
+		$tables = $this->db->DDLListTables($this->db->database_name, MAIN_DB_PREFIX.'dolimautic_field_mapping');
+		if (empty($tables)) {
+			return 0;
+		}
+		$elements = array(
+			'socpeople' => self::TYPE_CONTACT, 'contact' => self::TYPE_CONTACT,
+			'societe' => self::TYPE_THIRDPARTY, 'thirdparty' => self::TYPE_THIRDPARTY, 'company' => self::TYPE_THIRDPARTY,
+		);
+		$wmObjects = array('contact' => self::TYPE_CONTACT, 'lead' => self::TYPE_CONTACT, 'company' => self::TYPE_THIRDPARTY);
+		$sql = 'SELECT dolibarr_element_type, dolibarr_field_name, mautic_element_type, mautic_field_alias';
+		$sql .= ' FROM '.MAIN_DB_PREFIX.'dolimautic_field_mapping';
+		$sql .= ' WHERE entity = '.((int) $conf->entity)." AND active = 1 AND field_source = 'extrafield'";
+		$sql .= ' ORDER BY rowid';
+		$resql = $this->db->query($sql);
+		if (!$resql) {
+			$this->error = $this->db->lasterror();
+			return -1;
+		}
+		$posted = array(self::TYPE_CONTACT => self::getExtrafieldMapping(self::TYPE_CONTACT), self::TYPE_THIRDPARTY => self::getExtrafieldMapping(self::TYPE_THIRDPARTY));
+		$before = count($posted[self::TYPE_CONTACT]) + count($posted[self::TYPE_THIRDPARTY]);
+		while ($obj = $this->db->fetch_object($resql)) {
+			$type = isset($elements[$obj->dolibarr_element_type]) ? $elements[$obj->dolibarr_element_type] : '';
+			$wmType = isset($wmObjects[$obj->mautic_element_type]) ? $wmObjects[$obj->mautic_element_type] : '';
+			if ($type === '' || $type !== $wmType || isset($posted[$type][$obj->dolibarr_field_name])) {
+				continue;
+			}
+			$posted[$type][$obj->dolibarr_field_name] = $obj->mautic_field_alias;
+		}
+		$this->db->free($resql);
+		$imported = 0;
+		foreach ($posted as $type => $values) {
+			$errors = array();
+			$mapping = $this->validateExtrafieldMapping($type, $values, $errors);
+			$imported += count($mapping);
+			dolibarr_set_const($this->db, self::EXTRAFIELD_CONSTS[$type], json_encode($mapping), 'chaine', 0, '', $conf->entity);
+		}
+		dolibarr_set_const($this->db, 'MARKAUTOMECANIK_DOLIMAUTIC_MAPPING_IMPORTED', 1, 'chaine', 0, '', $conf->entity);
+		return max(0, $imported - $before);
+	}
+
 	/**
 	 * Remove empty values and clean the others (single line, bounded length)
 	 *
@@ -630,7 +1042,7 @@ class MarkAutoMecanikPush
 				}
 			}
 		}
-		return self::cleanPayload($data);
+		return array_merge(self::cleanPayload($data), $this->buildExtrafieldsPayload($contact, self::TYPE_CONTACT));
 	}
 
 	/**
@@ -646,7 +1058,7 @@ class MarkAutoMecanikPush
 			$website = 'https://'.$website;
 		}
 		$email = strtolower(trim((string) $soc->email));
-		return self::cleanPayload(array(
+		$payload = self::cleanPayload(array(
 			'companyname'     => $soc->name,
 			'companyemail'    => MarkAutoMecanikLead::isSafeEmail($email) ? $email : '',
 			'companyphone'    => $soc->phone,
@@ -658,6 +1070,7 @@ class MarkAutoMecanikPush
 			'companycountry'  => $this->getDictionaryLabel('c_country', 'label', $soc->country_id),
 			'companywebsite'  => $website,
 		));
+		return array_merge($payload, $this->buildExtrafieldsPayload($soc, self::TYPE_THIRDPARTY));
 	}
 
 	/**

@@ -68,7 +68,7 @@ $push = new MarkAutoMecanikPush($db);
  * Actions
  */
 
-if (in_array($action, array('update', 'enqueue', 'process', 'retry'), true)) {
+if (in_array($action, array('update', 'updatefields', 'enqueue', 'enqueuelinked', 'process', 'retry'), true)) {
 	markautomecanikRequirePost();
 	markautomecanikCheckToken();
 }
@@ -110,6 +110,36 @@ if ($action === 'enqueue') {
 		setEventMessages($push->error, null, 'errors');
 	} else {
 		setEventMessages($langs->trans('PushContactsQueued', $nb), null, 'mesgs');
+	}
+	header('Location: '.$_SERVER['PHP_SELF']);
+	exit;
+}
+
+if ($action === 'updatefields') {
+	$posted = GETPOST('extrafields', 'array');
+	$errors = array();
+	foreach (MarkAutoMecanikPush::EXTRAFIELD_CONSTS as $type => $constName) {
+		$values = (isset($posted[$type]) && is_array($posted[$type])) ? $posted[$type] : array();
+		$values = array_map(function ($v) {
+			return is_string($v) ? $v : '';
+		}, $values);
+		$mapping = $push->validateExtrafieldMapping($type, $values, $errors);
+		dolibarr_set_const($db, $constName, json_encode($mapping), 'chaine', 0, '', $conf->entity);
+	}
+	foreach ($errors as $error) {
+		setEventMessages($langs->trans($error[0], $error[1], $error[2]), null, 'errors');
+	}
+	setEventMessages($langs->trans(count($errors) ? 'PushExtrafieldsPartlySaved' : 'SetupSaved'), null, count($errors) ? 'warnings' : 'mesgs');
+	header('Location: '.$_SERVER['PHP_SELF'].'#extrafields');
+	exit;
+}
+
+if ($action === 'enqueuelinked') {
+	$nb = $push->enqueueLinked();
+	if ($nb < 0) {
+		setEventMessages($push->error, null, 'errors');
+	} else {
+		setEventMessages($langs->trans('PushLinkedQueued', $nb), null, 'mesgs');
 	}
 	header('Location: '.$_SERVER['PHP_SELF']);
 	exit;
@@ -200,6 +230,75 @@ print '</table></div>';
 print '<div class="center"><input type="submit" class="button button-save" value="'.dol_escape_htmltag($langs->trans('Save')).'"></div>';
 print '</form>';
 
+// Extra fields sent to Webmecanik
+$wmFields = array();
+$wmFieldsError = '';
+$cacheKey = 'markautomecanik_wmfields_'.((int) $conf->entity);
+if (GETPOST('refreshfields', 'int') || empty($_SESSION[$cacheKey]['time']) || $_SESSION[$cacheKey]['time'] < dol_now() - 600) {
+	$push->getClient()->setTimeouts(5, 10);
+	$_SESSION[$cacheKey] = array('time' => dol_now(), 'fields' => array(), 'error' => '');
+	foreach (MarkAutoMecanikPush::EXTRAFIELD_CONSTS as $type => $constName) {
+		$list = $push->getWebmecanikFields($type);
+		if ($list === null) {
+			$_SESSION[$cacheKey]['error'] = $push->error;
+			$_SESSION[$cacheKey]['fields'] = array();
+			break;
+		}
+		$_SESSION[$cacheKey]['fields'][$type] = $list;
+	}
+}
+$wmFields = $_SESSION[$cacheKey]['fields'];
+$wmFieldsError = $_SESSION[$cacheKey]['error'];
+
+print '<br>';
+$refresh = '<a class="reposition" href="'.$_SERVER['PHP_SELF'].'?refreshfields=1#extrafields">'.img_picto('', 'refresh', 'class="pictofixedwidth"').$langs->trans('PushExtrafieldsRefresh').'</a>';
+print '<a id="extrafields"></a>';
+print load_fiche_titre($langs->trans('PushExtrafields'), $refresh, '');
+print '<span class="opacitymedium">'.$langs->trans('PushExtrafieldsHelp').'</span><br>';
+if ($wmFieldsError !== '') {
+	print info_admin($langs->trans('PushExtrafieldsNoWebmecanikList', dol_escape_htmltag($wmFieldsError)), 0, 0, 'warning');
+}
+print '<br>';
+print '<form method="POST" action="'.$_SERVER['PHP_SELF'].'">';
+print '<input type="hidden" name="token" value="'.newToken().'">';
+print '<input type="hidden" name="action" value="updatefields">';
+print '<div class="div-table-responsive-no-min"><table class="noborder centpercent">';
+$titles = array(MarkAutoMecanikPush::TYPE_CONTACT => array('contact', 'Contacts'), MarkAutoMecanikPush::TYPE_THIRDPARTY => array('company', 'ThirdParties'));
+foreach (MarkAutoMecanikPush::EXTRAFIELD_CONSTS as $type => $constName) {
+	$syncable = $push->getSyncableExtrafields($type);
+	$mapping = MarkAutoMecanikPush::getExtrafieldMapping($type);
+	print '<tr class="liste_titre"><td>'.img_picto('', $titles[$type][0], 'class="pictofixedwidth"').$langs->trans($titles[$type][1]).' - '.$langs->trans('ExtraFields').'</td>';
+	print '<td>'.$langs->trans('Type').'</td><td>'.$langs->trans('PushWebmecanikField').'</td></tr>';
+	if (empty($syncable)) {
+		print '<tr class="oddeven"><td colspan="3"><span class="opacitymedium">'.$langs->trans('PushNoExtrafield').'</span></td></tr>';
+		continue;
+	}
+	foreach ($syncable as $key => $def) {
+		$name = 'extrafields['.$type.']['.$key.']';
+		$current = isset($mapping[$key]) ? $mapping[$key] : '';
+		print '<tr class="oddeven"><td>'.dol_escape_htmltag($langs->trans($def['label'])).' <span class="opacitymedium">('.dol_escape_htmltag($key).')</span></td>';
+		print '<td>'.dol_escape_htmltag($def['type']).'</td><td>';
+		if (!empty($wmFields[$type])) {
+			print '<select class="flat minwidth300" name="'.dol_escape_htmltag($name).'">';
+			print '<option value="">&nbsp;</option>';
+			if ($current !== '' && !isset($wmFields[$type][$current])) {
+				print '<option value="'.dol_escape_htmltag($current).'" selected>'.dol_escape_htmltag($current.' - '.$langs->trans('PushUnknownWebmecanikField')).'</option>';
+			}
+			foreach ($wmFields[$type] as $alias => $wmDef) {
+				print '<option value="'.dol_escape_htmltag($alias).'"'.($alias === $current ? ' selected' : '').'>'.dol_escape_htmltag($wmDef['label'].' ('.$alias.($wmDef['type'] !== '' ? ', '.$wmDef['type'] : '').')').'</option>';
+			}
+			print '</select>';
+		} else {
+			print '<input type="text" class="flat minwidth300" maxlength="64" name="'.dol_escape_htmltag($name).'" value="'.dol_escape_htmltag($current).'" placeholder="'.dol_escape_htmltag($langs->trans('PushWebmecanikAlias')).'">';
+		}
+		print '</td></tr>';
+	}
+}
+print '</table></div>';
+print '<span class="opacitymedium small">'.$langs->trans('PushExtrafieldsFormatHelp').'</span><br>';
+print '<div class="center"><input type="submit" class="button button-save" value="'.dol_escape_htmltag($langs->trans('Save')).'"></div>';
+print '</form>';
+
 // Queue and tools
 print '<br>';
 print load_fiche_titre($langs->trans('PushQueue'), '', '');
@@ -213,6 +312,10 @@ $html = '<form class="inline-block" method="POST" action="'.$_SERVER['PHP_SELF']
 $html .= $langs->trans('PushSince').' '.$formother->select_month('', 'since_month', 1).' '.$formother->selectyear('', 'since_year', 1, 30, 0).' ';
 $html .= '<input type="submit" class="button smallpaddingimp" value="'.dol_escape_htmltag($langs->trans('PushEnqueueUnsynchronized')).'"></form>';
 markautomecanikPushRow($langs->trans('PushEnqueueUnsynchronized'), $html, $langs->trans('PushEnqueueUnsynchronizedHelp'));
+
+$html = '<form class="inline-block" method="POST" action="'.$_SERVER['PHP_SELF'].'"><input type="hidden" name="token" value="'.newToken().'"><input type="hidden" name="action" value="enqueuelinked">';
+$html .= '<input type="submit" class="button smallpaddingimp" value="'.dol_escape_htmltag($langs->trans('PushEnqueueLinked')).'"></form>';
+markautomecanikPushRow($langs->trans('PushEnqueueLinked'), $html, $langs->trans('PushEnqueueLinkedHelp'));
 
 $html = '<form class="inline-block" method="POST" action="'.$_SERVER['PHP_SELF'].'"><input type="hidden" name="token" value="'.newToken().'"><input type="hidden" name="action" value="process">';
 $html .= '<input type="submit" class="button smallpaddingimp" value="'.dol_escape_htmltag($langs->trans('PushProcessNow')).'"></form>';
