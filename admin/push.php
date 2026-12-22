@@ -54,6 +54,7 @@ require_once DOL_DOCUMENT_ROOT.'/core/lib/admin.lib.php';
 require_once DOL_DOCUMENT_ROOT.'/core/class/html.formother.class.php';
 require_once __DIR__.'/../lib/markautomecanik.lib.php';
 require_once __DIR__.'/../class/markautomecanikpush.class.php';
+require_once __DIR__.'/../class/markautomecanikpull.class.php';
 
 $langs->loadLangs(array('admin', 'categories', 'markautomecanik@markautomecanik'));
 
@@ -117,6 +118,17 @@ if ($action === 'enqueue') {
 
 if ($action === 'updatefields') {
 	$posted = GETPOST('extrafields', 'array');
+	$postedDirections = GETPOST('directions', 'array');
+	$pull = new MarkAutoMecanikPull($db);
+	$receive = false;
+	foreach ($postedDirections as $list) {
+		$receive = $receive || (is_array($list) && count(array_intersect($list, array(MarkAutoMecanikPush::DIRECTION_IN, MarkAutoMecanikPush::DIRECTION_BOTH))) > 0);
+	}
+	if ($receive && !$pull->isSchemaReady()) {
+		setEventMessages($langs->trans('ReceiveNeedsUpgrade'), null, 'errors');
+		header('Location: '.$_SERVER['PHP_SELF'].'#extrafields');
+		exit;
+	}
 	$errors = array();
 	foreach (MarkAutoMecanikPush::EXTRAFIELD_CONSTS as $type => $constName) {
 		$values = (isset($posted[$type]) && is_array($posted[$type])) ? $posted[$type] : array();
@@ -124,7 +136,19 @@ if ($action === 'updatefields') {
 			return is_string($v) ? $v : '';
 		}, $values);
 		$mapping = $push->validateExtrafieldMapping($type, $values, $errors);
+		$directions = (isset($postedDirections[$type]) && is_array($postedDirections[$type])) ? $postedDirections[$type] : array();
+		$directions = $push->validateExtrafieldDirections($type, $directions, $mapping);
+		// Checkboxes whose reception is being enabled: the boxes ticked today are remembered
+		$syncable = $push->getSyncableExtrafields($type);
+		$oldDirections = MarkAutoMecanikPush::getExtrafieldDirections($type);
+		foreach (array_keys(array_diff_key($directions, $oldDirections)) as $key) {
+			if ($syncable[$key]['type'] === 'boolean' && !$pull->markTickedRecords($type, $key)) {
+				unset($directions[$key]);
+				setEventMessages($pull->error, null, 'errors');
+			}
+		}
 		dolibarr_set_const($db, $constName, json_encode($mapping), 'chaine', 0, '', $conf->entity);
+		dolibarr_set_const($db, MarkAutoMecanikPush::DIRECTION_CONSTS[$type], json_encode($directions), 'chaine', 0, '', $conf->entity);
 	}
 	foreach ($errors as $error) {
 		setEventMessages($langs->trans($error[0], $error[1], $error[2]), null, 'errors');
@@ -230,7 +254,7 @@ print '</table></div>';
 print '<div class="center"><input type="submit" class="button button-save" value="'.dol_escape_htmltag($langs->trans('Save')).'"></div>';
 print '</form>';
 
-// Extra fields sent to Webmecanik
+// Extra fields exchanged with Webmecanik
 $wmFields = array();
 $wmFieldsError = '';
 $cacheKey = 'markautomecanik_wmfields_'.((int) $conf->entity);
@@ -267,10 +291,11 @@ $titles = array(MarkAutoMecanikPush::TYPE_CONTACT => array('contact', 'Contacts'
 foreach (MarkAutoMecanikPush::EXTRAFIELD_CONSTS as $type => $constName) {
 	$syncable = $push->getSyncableExtrafields($type);
 	$mapping = MarkAutoMecanikPush::getExtrafieldMapping($type);
+	$directions = MarkAutoMecanikPush::getExtrafieldDirections($type);
 	print '<tr class="liste_titre"><td>'.img_picto('', $titles[$type][0], 'class="pictofixedwidth"').$langs->trans($titles[$type][1]).' - '.$langs->trans('ExtraFields').'</td>';
-	print '<td>'.$langs->trans('Type').'</td><td>'.$langs->trans('PushWebmecanikField').'</td></tr>';
+	print '<td>'.$langs->trans('Type').'</td><td>'.$langs->trans('PushWebmecanikField').'</td><td>'.$langs->trans('ExtrafieldDirection').'</td></tr>';
 	if (empty($syncable)) {
-		print '<tr class="oddeven"><td colspan="3"><span class="opacitymedium">'.$langs->trans('PushNoExtrafield').'</span></td></tr>';
+		print '<tr class="oddeven"><td colspan="4"><span class="opacitymedium">'.$langs->trans('PushNoExtrafield').'</span></td></tr>';
 		continue;
 	}
 	foreach ($syncable as $key => $def) {
@@ -291,11 +316,23 @@ foreach (MarkAutoMecanikPush::EXTRAFIELD_CONSTS as $type => $constName) {
 		} else {
 			print '<input type="text" class="flat minwidth300" maxlength="64" name="'.dol_escape_htmltag($name).'" value="'.dol_escape_htmltag($current).'" placeholder="'.dol_escape_htmltag($langs->trans('PushWebmecanikAlias')).'">';
 		}
+		print '</td><td>';
+		if (in_array($def['type'], MarkAutoMecanikPull::RECEIVE_TYPES, true)) {
+			$direction = isset($directions[$key]) ? $directions[$key] : MarkAutoMecanikPush::DIRECTION_OUT;
+			print '<select class="flat" name="'.dol_escape_htmltag('directions['.$type.']['.$key.']').'">';
+			foreach (array(MarkAutoMecanikPush::DIRECTION_OUT => 'ExtrafieldDirectionOut', MarkAutoMecanikPush::DIRECTION_IN => 'ExtrafieldDirectionIn', MarkAutoMecanikPush::DIRECTION_BOTH => 'ExtrafieldDirectionBoth') as $code => $transKey) {
+				print '<option value="'.$code.'"'.($code === $direction ? ' selected' : '').'>'.dol_escape_htmltag($langs->trans($transKey)).'</option>';
+			}
+			print '</select>';
+		} else {
+			print '<span class="opacitymedium">'.$langs->trans('ExtrafieldDirectionOut').'</span>';
+		}
 		print '</td></tr>';
 	}
 }
 print '</table></div>';
 print '<span class="opacitymedium small">'.$langs->trans('PushExtrafieldsFormatHelp').'</span><br>';
+print '<span class="opacitymedium small">'.$langs->trans('ExtrafieldsReceiveHelp').'</span><br>';
 print '<div class="center"><input type="submit" class="button button-save" value="'.dol_escape_htmltag($langs->trans('Save')).'"></div>';
 print '</form>';
 

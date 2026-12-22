@@ -51,5 +51,6 @@ CREATE TABLE llx_markautomecanik_lead(
 	fk_socpeople      integer,
 	fk_project        integer,
 	note_private      text,
+	wm_extrafields    mediumtext,
 	date_anonymized   datetime
 ) ENGINE=innodb;

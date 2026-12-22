@@ -4,6 +4,29 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.4.0] - 2026-12-17
+
+### Added
+- Extra fields received from Webmecanik: a direction (sent, received, both) can be chosen for each mapped
+  extra field of contacts and third parties. Existing mappings stay *sent only*.
+  - Only the fields that are empty in Dolibarr are filled, an existing value is never replaced.
+  - Contacts already in Dolibarr are completed whatever their points; for the others the values are kept
+    on the lead, displayed on its card, and copied to the contact and third party created or linked.
+  - A checkbox unticked in Dolibarr is not ticked again by the synchronisation.
+  - Received values are erased when the lead is anonymised, and are not sent back to Webmecanik.
+
+### Fixed
+- PHP 8: the synchronisation and the push stopped with a fatal error when building their summary (more
+  parameters than `Translate::trans()` accepts): the date of the last synchronisation was not saved and
+  the lock was not released.
+
+### Upgrade notes
+- Disable and re-enable the module to create the table `llx_markautomecanik_fieldmark` and the column
+  `llx_markautomecanik_lead.wm_extrafields` before choosing a received field (the Webmecanik credentials
+  and webhook secret must then be entered again).
+- When a field is received, the scheduled synchronisation reads every contact modified in Webmecanik, not
+  only those above the minimum points (the leads are still created above this threshold only).
+
 ## [1.3.0] - 2026-12-15
 
 ### Added

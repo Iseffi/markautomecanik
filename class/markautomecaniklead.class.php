@@ -845,6 +845,20 @@ class MarkAutoMecanikLead extends CommonObject
 			$this->db->rollback();
 			return -1;
 		}
+		// Extra fields received from Webmecanik. The column exists once the module has been re-enabled after
+		// its upgrade to 1.4.0: nothing can be stored before.
+		$resql = $this->db->query('SELECT wm_extrafields FROM '.MAIN_DB_PREFIX.$this->table_element.' WHERE 1 = 0');
+		if ($resql) {
+			$this->db->free($resql);
+			$sql = 'UPDATE '.MAIN_DB_PREFIX.$this->table_element.' SET wm_extrafields = NULL';
+			$sql .= ' WHERE rowid = '.((int) $this->id).' AND entity IN ('.getEntity($this->element).')';
+			if (!$this->db->query($sql)) {
+				$this->error = $this->db->lasterror();
+				dol_syslog(__METHOD__.' '.$this->error, LOG_ERR);
+				$this->db->rollback();
+				return -1;
+			}
+		}
 		$this->db->commit();
 		dol_syslog(__METHOD__.' lead id='.((int) $this->id).' anonymised by user id='.((int) $user->id), LOG_NOTICE);
 		return 1;

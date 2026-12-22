@@ -53,7 +53,7 @@ class modMarkAutoMecanik extends DolibarrModules
 		$this->descriptionlong = 'Imports qualified contacts (points threshold, optional segment) from Webmecanik Automation as marketing leads, with qualification workflow, sales assignment, reminders and GDPR retention. Sends Dolibarr contacts and their third parties to Webmecanik (replaces the DoliMautic module, whose links are kept).';
 		$this->editor_name = 'Iseffi';
 		$this->editor_url = 'https://github.com/iseffi/markautomecanik';
-		$this->version = '1.3.0';
+		$this->version = '1.4.0';
 		$this->url_last_version = '';
 		$this->const_name = 'MAIN_MODULE_'.strtoupper($this->name);
 		$this->picto = 'fa-bullhorn';

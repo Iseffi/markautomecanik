@@ -27,7 +27,8 @@ class CommonObject {} class DoliDB {}
 require $M.'/class/webmecanikclient.class.php';
 eval('?>'.preg_replace('/^.*?class MarkAutoMecanikLead/s', '<?php class MarkAutoMecanikLead', file_get_contents($M.'/class/markautomecaniklead.class.php')));
 eval('?>'.preg_replace('/^.*?class MarkAutoMecanikSync/s', '<?php class MarkAutoMecanikSync', file_get_contents($M.'/class/markautomecaniksync.class.php')));
-eval('?>'.preg_replace('/^.*?class MarkAutoMecanikPush/s', '<?php class MarkAutoMecanikPush', file_get_contents($M.'/class/markautomecanikpush.class.php')));
+eval('?>'.preg_replace('/^.*?class MarkAutoMecanikPush/s', '<?php class MarkAutoMecanikPush', str_replace("require_once __DIR__.'/markautomecanikpull.class.php';", '', file_get_contents($M.'/class/markautomecanikpush.class.php'))));
+eval('?>'.preg_replace('/^.*?class MarkAutoMecanikPull/s', '<?php class MarkAutoMecanikPull', file_get_contents($M.'/class/markautomecanikpull.class.php')));
 $fail = 0;
 function check($label, $got, $exp) { global $fail; $ok = ($got === $exp); if (!$ok) $fail++; echo ($ok ? 'OK   ' : 'FAIL ').$label.($ok ? '' : ' got='.var_export($got, true).' exp='.var_export($exp, true))."\n"; }
 $n = 'MarkAutoMecanikWebmecanikClient::normalizeBaseUrl';
@@ -159,6 +160,33 @@ $o = new stdClass(); $o->array_options = array('options_sector' => 'IT', 'option
 check('extrafields payload', $tp->buildExtrafieldsPayload($o, MarkAutoMecanikPush::TYPE_CONTACT), array('industry' => 'IT', 'newsletter' => '0', 'lead_origin' => 'Label & 3'));
 check('extrafields payload other type', $tp->buildExtrafieldsPayload($o, MarkAutoMecanikPush::TYPE_THIRDPARTY), array());
 $conf->global->MARKAUTOMECANIK_PUSH_EXTRAFIELDS_CONTACT = '';
+// reception of the extra fields
+$nv = 'MarkAutoMecanikPull::normalizeValue';
+check('receive boolean', array($nv('boolean', '1'), $nv('boolean', '0'), $nv('boolean', '')), array('1', null, null));
+check('receive int', array($nv('int', '042'), $nv('int', '12.0'), $nv('int', '1.5'), $nv('int', '99999999999')), array('42', '12', null, null));
+check('receive price', array($nv('price', '12,5'), $nv('price', 'abc')), array('12.5', null));
+check('receive date', array($nv('date', '2026-03-15'), $nv('date', '2026-03-15T00:00:00+00:00'), $nv('date', '2026-02-31')), array('2026-03-15', '2026-03-15', null));
+check('receive datetime utc', array($nv('datetime', '2026-01-01 12:00:00'), $nv('datetime', '2026-01-01T13:00:00+01:00'), $nv('datetime', 'x')), array('1767268800', '1767268800', null));
+check('receive select', array($nv('select', 'IT', array('IT' => 'Info')), $nv('select', 'Info', array('IT' => 'Info')), $nv('radio', '2', array(1 => 'a', 2 => 'b'))), array('IT', null, '2'));
+check('receive checkbox', $nv('checkbox', 'a|z|b', array('a' => 'A', 'b' => 'B')), 'a,b');
+check('receive url', array($nv('url', 'javascript:alert(1)'), $nv('url', 'https://x.com/a?b=1')), array(null, 'https://x.com/a?b=1'));
+check('receive mail', array($nv('mail', 'A@Example.com'), $nv('mail', 'nope')), array('a@example.com', null));
+check('receive varchar size', $nv('varchar', '<b>abcdef</b>', array(), 3), 'abc');
+check('receive html escaped', $nv('html', "A & B\n<script>x</script>"), "A &amp; B<br />\nx");
+check('receive refused types', array($nv('sellist', '1'), $nv('pricecy', '1'), $nv('password', 'x')), array(null, null, null));
+check('directions parse', MarkAutoMecanikPush::parseExtrafieldDirections('{"a":"in","b":"both","c":"out","d e":"in"}'), array('a' => 'in', 'b' => 'both'));
+check('directions validate', $tp->validateExtrafieldDirections(MarkAutoMecanikPush::TYPE_CONTACT, array('sector' => 'in', 'origin' => 'in', 'empty' => 'both'), array('sector' => 'x', 'origin' => 'y')), array('sector' => 'in'));
+check('flatten keeps lists', MarkAutoMecanikSync::flattenFields(array('fields' => array('all' => array('m' => array('a', 'b')))), true), array('m' => 'a|b'));
+check('flatten drops lists', MarkAutoMecanikSync::flattenFields(array('fields' => array('all' => array('m' => array('a', 'b'))))), array());
+check('primary company', array(MarkAutoMecanikPull::pickPrimaryCompany(array(array('company_id' => 3), array('company_id' => 4, 'is_primary' => 1))), MarkAutoMecanikPull::pickPrimaryCompany(array(array('id' => 3))), MarkAutoMecanikPull::pickPrimaryCompany(array(array('id' => 3), array('id' => 4)))), array(4, 3, 0));
+$conf->global->MARKAUTOMECANIK_PUSH_EXTRAFIELDS_CONTACT = '{"sector":"industry","empty":"other"}';
+check('receive off by default', MarkAutoMecanikPull::isEnabled(), false);
+$conf->global->MARKAUTOMECANIK_EXTRAFIELDS_DIRECTION_CONTACT = '{"sector":"in"}';
+check('received mapping', MarkAutoMecanikPull::getReceivedMapping(MarkAutoMecanikPush::TYPE_CONTACT), array('sector' => 'industry'));
+$o->array_options['options_empty'] = 'v';
+check('received only is not sent', $tp->buildExtrafieldsPayload($o, MarkAutoMecanikPush::TYPE_CONTACT), array('other' => 'v'));
+$conf->global->MARKAUTOMECANIK_PUSH_EXTRAFIELDS_CONTACT = '';
+$conf->global->MARKAUTOMECANIK_EXTRAFIELDS_DIRECTION_CONTACT = '';
 // webhook signature as computed by Mautic
 $raw = '{"mautic.lead_post_save_update":[{"contact":{"id":12}}]}';
 $sig = base64_encode(hash_hmac('sha256', $raw, 'secret', true));

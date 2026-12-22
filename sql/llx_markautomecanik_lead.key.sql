@@ -13,6 +13,9 @@
 -- You should have received a copy of the GNU General Public License
 -- along with this program.  If not, see https://www.gnu.org/licenses/.
 
+-- 1.4.0: extra fields received from Webmecanik (JSON)
+ALTER TABLE llx_markautomecanik_lead ADD COLUMN wm_extrafields mediumtext AFTER note_private;
+
 ALTER TABLE llx_markautomecanik_lead ADD INDEX idx_markautomecanik_lead_entity (entity);
 ALTER TABLE llx_markautomecanik_lead ADD INDEX idx_markautomecanik_lead_email (email);
 ALTER TABLE llx_markautomecanik_lead ADD INDEX idx_markautomecanik_lead_wm_contact_id (wm_contact_id);

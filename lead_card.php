@@ -56,6 +56,7 @@ require_once DOL_DOCUMENT_ROOT.'/contact/class/contact.class.php';
 require_once DOL_DOCUMENT_ROOT.'/user/class/user.class.php';
 require_once __DIR__.'/class/markautomecaniklead.class.php';
 require_once __DIR__.'/class/markautomecaniksync.class.php';
+require_once __DIR__.'/class/markautomecanikpull.class.php';
 require_once __DIR__.'/lib/markautomecanik.lib.php';
 
 $langs->loadLangs(array('companies', 'other', 'markautomecanik@markautomecanik'));
@@ -164,6 +165,24 @@ function markautomecanikValidateIdentity($lead)
 		$errors[] = $langs->trans('ErrorBadUrl', dol_escape_htmltag($lead->website));
 	}
 	return $errors;
+}
+
+/**
+ * Fill the contact and third party just linked to the lead with the extra fields received from Webmecanik
+ *
+ * @param MarkAutoMecanikLead $lead Lead
+ * @return void
+ */
+function markautomecanikApplyReceivedFields($lead)
+{
+	global $db, $user, $langs;
+	$pull = new MarkAutoMecanikPull($db);
+	$nb = $pull->applyLead($lead->id, $user);
+	if ($nb < 0) {
+		setEventMessages($langs->trans('ReceivedFieldsError'), null, 'warnings');
+	} elseif ($nb > 0) {
+		setEventMessages($langs->trans('SyncExtrafieldsFilled', $nb), null, 'mesgs');
+	}
 }
 
 /*
@@ -324,6 +343,7 @@ if (empty($reshook)) {
 	if ($action === 'linksoc' || ($action === 'confirm_linksoc' && $confirm === 'yes')) {
 		if ($object->linkThirdparty($user, GETPOSTINT('socid')) > 0) {
 			setEventMessages($langs->trans('LeadLinkedToThirdparty'), null, 'mesgs');
+			markautomecanikApplyReceivedFields($object);
 		} else {
 			setEventMessages($langs->trans($object->error), $object->errors, 'errors');
 		}
@@ -342,6 +362,7 @@ if (empty($reshook)) {
 	if ($action === 'linkcontact') {
 		if ($object->linkContact($user, GETPOSTINT('contactid')) > 0) {
 			setEventMessages($langs->trans('RecordSaved'), null, 'mesgs');
+			markautomecanikApplyReceivedFields($object);
 		} else {
 			setEventMessages($langs->trans($object->error), $object->errors, 'errors');
 		}
@@ -364,6 +385,7 @@ if (empty($reshook)) {
 				$sync->pushStatusTag($object);
 			}
 			setEventMessages($langs->trans('RecordSaved'), null, 'mesgs');
+			markautomecanikApplyReceivedFields($object);
 		} else {
 			setEventMessages($langs->trans('ErrorRecordNotFound'), null, 'errors');
 		}
@@ -570,6 +592,19 @@ if ($action === 'edit') {
 	markautomecanikPrintRow($langs->trans('Message'), dol_nl2br(dol_escape_htmltag($object->message)));
 	$utm = array_filter(array($object->utm_source, $object->utm_medium, $object->utm_campaign));
 	markautomecanikPrintRow($langs->trans('UtmTags'), dol_escape_htmltag(implode(' / ', $utm)));
+	// Extra fields received from Webmecanik
+	if (empty($object->date_anonymized)) {
+		$pull = new MarkAutoMecanikPull($db);
+		foreach ($pull->getLeadFieldsForDisplay($object->id) as $received) {
+			$html = dol_nl2br(dol_escape_htmltag($received['value'], 0, 1));
+			if (!$received['usable']) {
+				$html .= ' <span class="opacitymedium small">('.$langs->trans('ReceivedFieldNotUsable').')</span>';
+			}
+			$label = dol_escape_htmltag($langs->trans($received['label']));
+			$label .= ' <span class="opacitymedium small">('.$langs->trans($received['type'] === MarkAutoMecanikPush::TYPE_THIRDPARTY ? 'ThirdParty' : 'Contact').')</span>';
+			markautomecanikPrintRow($label, $html);
+		}
+	}
 	print '</table>';
 }
 

@@ -169,6 +169,19 @@ synchronisation. Formats: dates `YYYY-MM-DD`, dates and times `YYYY-MM-DD HH:MM:
 list field), lists linked to a table and links to an object as their label, multi-line texts without
 HTML. Email and company name cannot be overwritten by an extra field. After a change of the mapping,
 click **Send again the synchronised records** to update the records already in Webmecanik.
+
+**Receiving extra fields (Webmecanik → Dolibarr)**: choose the direction of each mapped field (sent,
+received or both). It works even if the push is disabled.
+
+- Only the fields that are empty in Dolibarr are filled; an existing value is never replaced.
+- Contacts already in Dolibarr (linked, or the only one with the same email) are completed at each
+  synchronisation whatever their points; the segment filter still applies. Their third party is completed
+  if it is linked to a Webmecanik company.
+- Otherwise the values are kept on the lead and copied to the contact and third party created or linked.
+- Values must be in the formats listed above; an unknown list option is ignored. Lists linked to a table,
+  links to an object and prices with a currency cannot be received.
+- A change made only on a Webmecanik company is received when one of its contacts is modified.
+
 **Coming from DoliMautic**: disable DoliMautic first (both modules cannot be enabled together), then
 enable this module. Its connection settings, scope and exclusions are imported once, and the
 Webmecanik ids already stored by DoliMautic (`mautic_contact_id`, `mautic_tier_id` extrafields) are
@@ -263,6 +276,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Development files (`.github/`, `build/`,
 | `llx_markautomecanik_optout` | GDPR opt-out list (salted hashes only) |
 | `llx_markautomecanik_lock` | short-lived import locks |
 | `llx_markautomecanik_pushqueue` | queue of contacts / third parties to send to Webmecanik (ids only) |
+| `llx_markautomecanik_fieldmark` | checkbox extra fields already exchanged (ids only) |
 | extrafields `mautic_contact_id`, `mautic_tier_id` | Webmecanik ids of contacts and third parties (shared with DoliMautic) |
 
 Tables are kept when the module is disabled.
@@ -270,7 +284,7 @@ Tables are kept when the module is disabled.
 ## Upgrading
 
 After replacing the files, disable and re-enable the module to create the new tables (1.1.0: opt-out
-list and import locks; 1.2.0: push queue and Webmecanik id extrafields). Disabling the module deletes the Webmecanik credentials and the webhook secret:
+list and import locks; 1.2.0: push queue and Webmecanik id extrafields; 1.4.0: received extra fields). Disabling the module deletes the Webmecanik credentials and the webhook secret:
 enter them again in the setup page (and copy the new webhook secret into Webmecanik if you generate one).
 
 ## License

@@ -83,6 +83,17 @@ class MarkAutoMecanikPush
 		self::TYPE_THIRDPARTY => 'MARKAUTOMECANIK_PUSH_EXTRAFIELDS_THIRDPARTY',
 	);
 
+	/** @var array Constant storing the direction of the received extrafields (JSON dolibarr key => direction), per type */
+	const DIRECTION_CONSTS = array(
+		self::TYPE_CONTACT => 'MARKAUTOMECANIK_EXTRAFIELDS_DIRECTION_CONTACT',
+		self::TYPE_THIRDPARTY => 'MARKAUTOMECANIK_EXTRAFIELDS_DIRECTION_THIRDPARTY',
+	);
+
+	/** Directions of an extrafield: sent only (default, not stored), received only, both */
+	const DIRECTION_OUT = 'out';
+	const DIRECTION_IN = 'in';
+	const DIRECTION_BOTH = 'both';
+
 	/** @var array Dolibarr extrafields element type, per type */
 	const EXTRAFIELD_ELEMENTS = array(
 		self::TYPE_CONTACT => 'socpeople',
@@ -433,7 +444,7 @@ class MarkAutoMecanikPush
 			$this->saveItemResult($item, $result);
 		}
 
-		$this->output = $langs->trans('PushSummary', $this->stats['received'], $this->stats['created'], $this->stats['updated'], $this->stats['skipped'], $this->stats['errors']);
+		$this->output = $langs->trans('PushSummary', $this->stats['received'], $this->stats['created'], $this->stats['updated'], $this->stats['skipped']).', '.$langs->trans('SummaryErrors', $this->stats['errors']);
 		$failed = ($this->stats['errors'] > 0);
 		if ($failed) {
 			$this->error = $this->stats['errors'].' item(s) could not be sent, they will be retried (see the logs)';
@@ -713,6 +724,35 @@ class MarkAutoMecanikPush
 	}
 
 	/**
+	 * Decode the stored directions, ignoring the invalid entries
+	 *
+	 * @param string $json JSON object dolibarr key => direction
+	 * @return array Dolibarr key => DIRECTION_IN or DIRECTION_BOTH
+	 */
+	public static function parseExtrafieldDirections($json)
+	{
+		$data = json_decode((string) $json, true);
+		$out = array();
+		foreach ((is_array($data) ? $data : array()) as $key => $direction) {
+			if (preg_match('/^[a-zA-Z0-9_]{1,64}$/', (string) $key) && in_array($direction, array(self::DIRECTION_IN, self::DIRECTION_BOTH), true)) {
+				$out[$key] = $direction;
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * Directions configured for a type. The extrafields that are only sent are not listed.
+	 *
+	 * @param string $type TYPE_CONTACT or TYPE_THIRDPARTY
+	 * @return array Dolibarr key => DIRECTION_IN or DIRECTION_BOTH
+	 */
+	public static function getExtrafieldDirections($type)
+	{
+		return self::parseExtrafieldDirections(getDolGlobalString(self::DIRECTION_CONSTS[$type]));
+	}
+
+	/**
 	 * Extrafields definitions of contacts and third parties
 	 *
 	 * @return ExtraFields
@@ -733,7 +773,7 @@ class MarkAutoMecanikPush
 	 * Extrafields that can be sent to Webmecanik (supported types, not computed, not the link ids)
 	 *
 	 * @param string $type TYPE_CONTACT or TYPE_THIRDPARTY
-	 * @return array key => array('label' => string, 'type' => string)
+	 * @return array key => array('label' => string, 'type' => string, 'options' => array, 'size' => int)
 	 */
 	public function getSyncableExtrafields($type)
 	{
@@ -750,7 +790,13 @@ class MarkAutoMecanikPush
 				|| !empty($attributes[$element]['computed'][$key])) {
 				continue;
 			}
-			$out[$key] = array('label' => (string) $label, 'type' => $fieldType);
+			$param = isset($attributes[$element]['param'][$key]) ? $attributes[$element]['param'][$key] : null;
+			$out[$key] = array(
+				'label' => (string) $label,
+				'type' => $fieldType,
+				'options' => (is_array($param) && isset($param['options']) && is_array($param['options'])) ? $param['options'] : array(),
+				'size' => isset($attributes[$element]['size'][$key]) ? (int) $attributes[$element]['size'][$key] : 0,
+			);
 		}
 		return $out;
 	}
@@ -785,6 +831,29 @@ class MarkAutoMecanikPush
 			$used[$alias] = true;
 		}
 		return $mapping;
+	}
+
+	/**
+	 * Check the directions posted by the setup page
+	 *
+	 * @param string $type    TYPE_CONTACT or TYPE_THIRDPARTY
+	 * @param array  $posted  Dolibarr key => direction
+	 * @param array  $mapping Valid mapping (see validateExtrafieldMapping())
+	 * @return array Dolibarr key => DIRECTION_IN or DIRECTION_BOTH
+	 */
+	public function validateExtrafieldDirections($type, $posted, $mapping)
+	{
+		require_once __DIR__.'/markautomecanikpull.class.php';
+		$syncable = $this->getSyncableExtrafields($type);
+		$out = array();
+		foreach (array_keys($mapping) as $key) {
+			$direction = isset($posted[$key]) ? $posted[$key] : self::DIRECTION_OUT;
+			if (in_array($direction, array(self::DIRECTION_IN, self::DIRECTION_BOTH), true)
+				&& isset($syncable[$key]) && in_array($syncable[$key]['type'], MarkAutoMecanikPull::RECEIVE_TYPES, true)) {
+				$out[$key] = $direction;
+			}
+		}
+		return $out;
 	}
 
 	/**
@@ -871,7 +940,7 @@ class MarkAutoMecanikPush
 
 	/**
 	 * Webmecanik values of the mapped extrafields of a contact or a third party. Empty values are
-	 * not sent (except booleans), like the standard fields.
+	 * not sent (except booleans), like the standard fields. Extrafields that are only received are not sent.
 	 *
 	 * @param CommonObject $object Contact or third party, loaded with its extrafields
 	 * @param string       $type   TYPE_CONTACT or TYPE_THIRDPARTY
@@ -885,14 +954,22 @@ class MarkAutoMecanikPush
 		}
 		$element = self::EXTRAFIELD_ELEMENTS[$type];
 		$syncable = $this->getSyncableExtrafields($type);
+		$directions = self::getExtrafieldDirections($type);
 		$options = (isset($object->array_options) && is_array($object->array_options)) ? $object->array_options : array();
 		$out = array();
 		foreach ($mapping as $key => $alias) {
 			if (!isset($syncable[$key])) {
 				continue;	// Extrafield deleted, or its type changed to an unsupported one
 			}
+			$direction = isset($directions[$key]) ? $directions[$key] : self::DIRECTION_OUT;
+			if ($direction === self::DIRECTION_IN) {
+				continue;
+			}
 			$fieldType = $syncable[$key]['type'];
 			$value = array_key_exists('options_'.$key, $options) ? $options['options_'.$key] : null;
+			if ($direction === self::DIRECTION_BOTH && $fieldType === 'boolean' && !$this->canSendCheckbox($type, (int) $object->id, $key, $value)) {
+				continue;
+			}
 			if (in_array($fieldType, array('sellist', 'chkbxlst', 'link'), true)) {
 				$value = $this->getExtrafieldLabel($element, $key, $value);
 			} else {
@@ -903,6 +980,27 @@ class MarkAutoMecanikPush
 			}
 		}
 		return $out;
+	}
+
+	/**
+	 * Check whether a checkbox synchronised in both directions can be sent. Dolibarr stores an unticked
+	 * box as NULL, like a box never filled: NULL is sent (as 0) only if the box was already exchanged,
+	 * otherwise it would erase the Webmecanik value before its reception.
+	 *
+	 * @param string $type  TYPE_CONTACT or TYPE_THIRDPARTY
+	 * @param int    $id    Object id
+	 * @param string $key   Extrafield key
+	 * @param mixed  $value Value of the extrafield
+	 * @return bool
+	 */
+	protected function canSendCheckbox($type, $id, $key, $value)
+	{
+		require_once __DIR__.'/markautomecanikpull.class.php';
+		if ($value === null || $value === '') {
+			return MarkAutoMecanikPull::hasMark($this->db, $type, $id, $key);
+		}
+		MarkAutoMecanikPull::addMark($this->db, $type, $id, $key);
+		return true;
 	}
 
 	/**

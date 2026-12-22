@@ -63,6 +63,9 @@ class MarkAutoMecanikSync
 	/** @var MarkAutoMecanikWebmecanikClient */
 	protected $client;
 
+	/** @var MarkAutoMecanikPull|null Reception of the extra fields, null when no field is received */
+	protected $pull = null;
+
 	/**
 	 * Constructor
 	 *
@@ -128,6 +131,42 @@ class MarkAutoMecanikSync
 	{
 		global $conf;
 		dolibarr_set_const($this->db, $name, '0', 'chaine', 0, '', $conf->entity);
+	}
+
+	/**
+	 * Prepare the reception of the extra fields for a run
+	 *
+	 * @return bool false if the module must be re-enabled first
+	 */
+	protected function initPull()
+	{
+		require_once __DIR__.'/markautomecanikpull.class.php';
+		$this->pull = null;
+		if (!MarkAutoMecanikPull::isEnabled()) {
+			return true;
+		}
+		$pull = new MarkAutoMecanikPull($this->db, $this);
+		if (!$pull->isSchemaReady()) {
+			$this->error = $pull->error;
+			return false;
+		}
+		$this->pull = $pull;
+		return true;
+	}
+
+	/**
+	 * Summary of the reception of the extra fields, for the history
+	 *
+	 * @return string Empty string when no field is received
+	 */
+	protected function getPullSummary()
+	{
+		global $langs;
+		if ($this->pull === null) {
+			return '';
+		}
+		$langs->load('markautomecanik@markautomecanik');
+		return ' - '.$langs->trans('SyncExtrafieldsFilled', $this->pull->filled).($this->pull->warning !== '' ? ' ('.$this->pull->warning.')' : '');
 	}
 
 	/**
@@ -214,17 +253,22 @@ class MarkAutoMecanikSync
 	/**
 	 * Flatten the fields of a Mautic contact into alias => scalar value
 	 *
-	 * @param array $contact Contact as returned by the API
+	 * @param array $contact   Contact (or company) as returned by the API
+	 * @param bool  $keepLists true to keep the values that are lists (multi-select), separated by |
 	 * @return array
 	 */
-	public static function flattenFields($contact)
+	public static function flattenFields($contact, $keepLists = false)
 	{
 		$fields = array();
+		$flat = function ($value) use ($keepLists) {
+			return ($keepLists && is_array($value)) ? implode('|', array_filter($value, 'is_scalar')) : $value;
+		};
 		if (empty($contact['fields']) || !is_array($contact['fields'])) {
 			return $fields;
 		}
 		if (!empty($contact['fields']['all']) && is_array($contact['fields']['all'])) {
 			foreach ($contact['fields']['all'] as $alias => $value) {
+				$value = $flat($value);
 				if (is_scalar($value)) {
 					$fields[(string) $alias] = (string) $value;
 				}
@@ -237,6 +281,11 @@ class MarkAutoMecanikSync
 			}
 			foreach ($list as $alias => $def) {
 				if (is_array($def)) {
+					foreach (array('normalizedValue', 'value') as $name) {
+						if (isset($def[$name])) {
+							$def[$name] = $flat($def[$name]);
+						}
+					}
 					$value = isset($def['normalizedValue']) && is_scalar($def['normalizedValue']) ? $def['normalizedValue'] : (isset($def['value']) && is_scalar($def['value']) ? $def['value'] : '');
 					$fields[(string) $alias] = (string) $value;
 				} elseif (is_scalar($def)) {
@@ -332,6 +381,15 @@ class MarkAutoMecanikSync
 			dol_syslog(__METHOD__.' '.$ref.' skipped: no valid email', LOG_DEBUG);
 			return 'skipped';
 		}
+		// Extra fields of the contacts already in Dolibarr: received whatever the points
+		$pullError = false;
+		if ($this->pull !== null && !(new MarkAutoMecanikLead($this->db))->isOptedOut($data['email'], $data['wm_contact_id'])) {
+			if ($this->pull->receiveContact($data['wm_contact_id'], $data['email'], self::flattenFields($contact, true)) < 0) {
+				$pullError = true;
+				$this->stats['errors']++;
+				dol_syslog(__METHOD__.' '.$ref.' extra fields not received: '.$this->pull->error, LOG_ERR);
+			}
+		}
 		if ($data['wm_points'] < getDolGlobalInt('MARKAUTOMECANIK_MIN_POINTS', 40)) {
 			$this->stats['skipped']++;
 			dol_syslog(__METHOD__.' '.$ref.' skipped: points below threshold', LOG_DEBUG);
@@ -353,7 +411,14 @@ class MarkAutoMecanikSync
 			dol_syslog(__METHOD__.' '.$ref.' skipped: being imported by another process', LOG_DEBUG);
 			return 'skipped';
 		}
-		$result = $this->importMappedContact($lead, $data, $ref, $user);
+		$leadId = 0;
+		$result = $this->importMappedContact($lead, $data, $ref, $user, $leadId);
+		if ($this->pull !== null && $leadId > 0) {
+			if ($this->pull->receiveLead($leadId, $data['wm_contact_id'], self::flattenFields($contact, true)) < 0) {
+				$this->stats['errors'] += ($pullError ? 0 : 1);
+				dol_syslog(__METHOD__.' '.$ref.' extra fields of lead id='.$leadId.' not received: '.$this->pull->error, LOG_ERR);
+			}
+		}
 		$this->releaseContactLock($lockKey);
 		return $result;
 	}
@@ -365,9 +430,10 @@ class MarkAutoMecanikSync
 	 * @param array               $data Mapped contact (see mapContact())
 	 * @param string              $ref  Reference of the contact for the logs
 	 * @param User                $user User used as author
+	 * @param int                 $leadId Id of the lead created or updated (set by this method)
 	 * @return string 'created', 'updated', 'skipped' or 'error'
 	 */
-	protected function importMappedContact($lead, $data, $ref, $user)
+	protected function importMappedContact($lead, $data, $ref, $user, &$leadId = 0)
 	{
 		$match = $lead->findForSync($data['email'], $data['wm_contact_id'], $data['activity_ts']);
 		unset($data['activity_ts']);
@@ -386,6 +452,7 @@ class MarkAutoMecanikSync
 				return 'error';
 			}
 			$this->stats['updated']++;
+			$leadId = (int) $match['id'];
 			return 'updated';
 		}
 
@@ -411,6 +478,7 @@ class MarkAutoMecanikSync
 			return 'error';
 		}
 		$this->stats['created']++;
+		$leadId = (int) $id;
 		dol_syslog(__METHOD__.' '.$ref.' imported as lead id='.$id, LOG_INFO);
 		return 'created';
 	}
@@ -440,7 +508,7 @@ class MarkAutoMecanikSync
 			$this->error = $client->error;
 			return -1;
 		}
-		if (!$this->checkSchema()) {
+		if (!$this->checkSchema() || !$this->initPull()) {
 			return -1;
 		}
 		if (!$this->acquireLock()) {
@@ -462,8 +530,11 @@ class MarkAutoMecanikSync
 
 		$where = array(
 			array('col' => 'date_modified', 'expr' => 'gte', 'val' => $since),
-			array('col' => 'points', 'expr' => 'gte', 'val' => (string) getDolGlobalInt('MARKAUTOMECANIK_MIN_POINTS', 40)),
 		);
+		if ($this->pull === null) {
+			// Otherwise the contacts below the threshold are read too (extra fields), importContact() checks the points
+			$where[] = array('col' => 'points', 'expr' => 'gte', 'val' => (string) getDolGlobalInt('MARKAUTOMECANIK_MIN_POINTS', 40));
+		}
 		$segment = getDolGlobalString('MARKAUTOMECANIK_SEGMENT');
 		$search = ($segment !== '' && preg_match('/^[A-Za-z0-9_-]+$/', $segment)) ? 'segment:'.$segment : '';
 
@@ -494,8 +565,8 @@ class MarkAutoMecanikSync
 			$failed = true;
 		}
 
-		$this->output = $langs->trans('SyncSummary', $this->stats['received'], $this->stats['created'], $this->stats['updated'], $this->stats['skipped'], $this->stats['errors']);
-		$this->output .= ' ('.$langs->trans('SyncWindowSince', $since.' UTC').')';
+		$this->output = $langs->trans('SyncSummary', $this->stats['received'], $this->stats['created'], $this->stats['updated'], $this->stats['skipped']).', '.$langs->trans('SummaryErrors', $this->stats['errors']);
+		$this->output .= ' ('.$langs->trans('SyncWindowSince', $since.' UTC').')'.$this->getPullSummary();
 
 		if (!$failed) {
 			// The window only moves forward on success, a failed run is caught up by the next one
@@ -524,7 +595,7 @@ class MarkAutoMecanikSync
 			$this->error = $client->error;
 			return -1;
 		}
-		if (!$this->checkSchema()) {
+		if (!$this->checkSchema() || !$this->initPull()) {
 			return -1;
 		}
 		// The segment filter of the scheduled synchronisation applies to the webhook too
@@ -554,7 +625,7 @@ class MarkAutoMecanikSync
 			$this->importContact($contact, $user);
 		}
 		$failed = ($this->stats['errors'] > 0);
-		$this->output = 'received='.$this->stats['received'].' created='.$this->stats['created'].' updated='.$this->stats['updated'].' skipped='.$this->stats['skipped'].' errors='.$this->stats['errors'];
+		$this->output = 'received='.$this->stats['received'].' created='.$this->stats['created'].' updated='.$this->stats['updated'].' skipped='.$this->stats['skipped'].' errors='.$this->stats['errors'].$this->getPullSummary();
 		$this->writeLog('webhook', $start, ($failed ? -1 : 1), ($failed ? $this->error : $this->output), $user);
 		return ($failed ? -1 : 0);
 	}

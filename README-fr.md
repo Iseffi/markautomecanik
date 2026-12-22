@@ -88,7 +88,15 @@ Activez ensuite **Webmecanik marketing automation** dans *Accueil > Configuratio
    envoyées), listes sous la forme des clés des options (créez les mêmes valeurs dans le champ liste
    Webmecanik), listes issues d'une table et liens vers un objet sous la forme de leur libellé, textes
    multi-lignes sans HTML. L'email et le nom de la société ne peuvent pas être écrasés par un champ
-   complémentaire. Après un changement, cliquez sur **Renvoyer les fiches synchronisées**.   **Depuis DoliMautic** : désactivez DoliMautic (les deux modules ne peuvent pas être actifs ensemble),
+   complémentaire. Après un changement, cliquez sur **Renvoyer les fiches synchronisées**.
+   **Réception (Webmecanik → Dolibarr)** : choisissez le sens de chaque champ associé (envoi, réception ou
+   les deux), même si l'envoi est désactivé. Seuls les champs vides dans Dolibarr sont remplis. Les contacts
+   déjà présents (liés, ou seuls à avoir le même email) sont complétés quel que soit leur score, ainsi que
+   leur tiers s'il est lié à une société Webmecanik ; sinon les valeurs sont conservées sur le lead, puis
+   reportées sur le contact et le tiers créés ou liés. Une option de liste inconnue est ignorée. Les listes
+   issues d'une table, les liens vers un objet et les prix avec devise ne peuvent pas être reçus. Une
+   modification faite uniquement sur la société Webmecanik est reçue quand un de ses contacts est modifié.
+   **Depuis DoliMautic** : désactivez DoliMautic (les deux modules ne peuvent pas être actifs ensemble),
    puis activez ce module : la connexion, le périmètre et les exclusions sont repris une fois, et les
    identifiants Webmecanik déjà enregistrés par DoliMautic (extrafields `mautic_contact_id` et
    `mautic_tier_id`) sont réutilisés, sans doublon. Le client OAuth2 doit autoriser le mode *client
@@ -139,7 +147,7 @@ module.
 ## Mise à jour
 
 Après remplacement des fichiers, désactivez puis réactivez le module pour créer les nouvelles tables
-(1.1.0 : liste d'exclusion RGPD et verrous d'import ; 1.2.0 : file d'envoi et extrafields des identifiants Webmecanik). La désactivation supprime les identifiants
+(1.1.0 : liste d'exclusion RGPD et verrous d'import ; 1.2.0 : file d'envoi et extrafields des identifiants Webmecanik ; 1.4.0 : champs complémentaires reçus). La désactivation supprime les identifiants
 Webmecanik et le secret du webhook : saisissez-les à nouveau dans la configuration.
 
 ## Licence

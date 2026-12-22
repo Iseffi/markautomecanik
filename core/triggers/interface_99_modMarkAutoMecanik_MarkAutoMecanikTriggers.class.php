@@ -40,7 +40,7 @@ class InterfaceMarkAutoMecanikTriggers extends DolibarrTriggers
 		$this->name = preg_replace('/^Interface/i', '', get_class($this));
 		$this->family = 'crm';
 		$this->description = 'MarkAutoMecanik triggers: unlink marketing leads from deleted thirdparties, contacts and projects; queue contacts and thirdparties to send to Webmecanik';
-		$this->version = '1.2.0';
+		$this->version = '1.4.0';
 		$this->picto = 'fa-bullhorn';
 	}
 
@@ -64,6 +64,10 @@ class InterfaceMarkAutoMecanikTriggers extends DolibarrTriggers
 		// the user from saving the record, so the push never makes the trigger fail.
 		if (getDolGlobalInt('MARKAUTOMECANIK_PUSH_ENABLED')) {
 			$this->queuePush($action, $object);
+		}
+
+		if (in_array($action, array('CONTACT_CREATE', 'CONTACT_DELETE', 'COMPANY_DELETE'), true) && !empty($object->id)) {
+			$this->pullExtrafields($action, $object);
 		}
 
 		$columns = array(
@@ -92,6 +96,31 @@ class InterfaceMarkAutoMecanikTriggers extends DolibarrTriggers
 			return -1;
 		}
 		return 1;
+	}
+
+	/**
+	 * Webmecanik -> Dolibarr: fill a new contact with the extra fields kept on its lead, forget the
+	 * checkboxes of a deleted record. A failure never prevents the user from saving the record.
+	 *
+	 * @param string $action Event action code
+	 * @param object $object Object
+	 * @return void
+	 */
+	protected function pullExtrafields($action, $object)
+	{
+		require_once dirname(dirname(__DIR__)).'/class/markautomecanikpull.class.php';
+
+		$pull = new MarkAutoMecanikPull($this->db);
+		if (!MarkAutoMecanikPull::isEnabled() || !$pull->isSchemaReady()) {
+			return;
+		}
+		if ($action === 'CONTACT_CREATE') {
+			if ($pull->applyLeadToNewContact((int) $object->id, isset($object->email) ? $object->email : '') < 0) {
+				dol_syslog(__METHOD__.' contact id='.((int) $object->id).' '.$pull->error, LOG_ERR);
+			}
+		} else {
+			MarkAutoMecanikPull::deleteMarks($this->db, ($action === 'CONTACT_DELETE' ? MarkAutoMecanikPush::TYPE_CONTACT : MarkAutoMecanikPush::TYPE_THIRDPARTY), (int) $object->id);
+		}
 	}
 
 	/**
