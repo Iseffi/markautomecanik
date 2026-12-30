@@ -1,0 +1,6 @@
+{
+  "module": "markautomecanik",
+  "requires_deactivation": false,
+  "dolibarr_min": "19.0",
+  "dolibarr_max": null
+}
